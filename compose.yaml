@@ -1,0 +1,79 @@
+#!/bin/bash
+
+# Log de instalação: redireciona toda a saída para um arquivo e para o console
+exec > >(tee /var/log/wordpress-install.log) 2>&1
+
+echo "=== 🚀 INICIANDO INSTALAÇÃO AUTOMATIZADA DO WORDPRESS ==="
+echo "Data/Hora: $(date)"
+
+# --- ATENÇÃO: PREENCHA OS VALORES ABAIXO ANTES DE USAR! ---
+# Substitua pelos dados do seu RDS e EFS.
+EFS_ID="fs-xxxxxxxxxxxxxxxxx" # Ex: fs-0123456789abcdef
+REGION="us-east-1"             # Ex: us-east-1
+DB_NAME="wordpress_db"         # O nome do banco que o RDS criou
+DB_USER="admin"                # Seu usuário master do RDS
+DB_PASSWORD="SUA_SENHA_SEGURA" # Sua senha do RDS
+DB_HOST="seu-endpoint-do-rds.xxxxxx.us-east-1.rds.amazonaws.com" # O endpoint do RDS
+
+echo "========================================================"
+
+# [1/6] Atualizar o sistema operacional
+echo "[1/6] 📦 Atualizando pacotes do sistema..."
+apt update -y
+apt upgrade -y
+echo "✅ Sistema atualizado."
+
+# [2/6] Instalar dependências (Apache, PHP e cliente NFS)
+echo "[2/6] 💻 Instalando Apache, PHP e dependências..."
+apt install -y apache2 php libapache2-mod-php php-mysql php-curl php-gd php-mbstring php-xml php-xmlrpc php-soap php-intl php-zip nfs-common
+echo "✅ Dependências instaladas."
+
+# [3/6] Montar o sistema de arquivos EFS
+echo "[3/6] 📁 Montando o sistema de arquivos EFS em /var/www/html..."
+mkdir -p /var/www/html
+chown www-data:www-data /var/www/html
+# Monta o EFS no diretório web do Apache
+mount -t nfs4 -o nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2,noresvport ${EFS_ID}.efs.${REGION}.amazonaws.com:/ /var/www/html
+# Adiciona a montagem ao fstab para persistir após reinicializações
+echo "${EFS_ID}.efs.${REGION}.amazonaws.com:/ /var/www/html nfs4 nfsvers=4.1,rsize=1048576,wsize=1048576,hard,timeo=600,retrans=2,noresvport,_netdev 0 0" >> /etc/fstab
+echo "✅ EFS montado com sucesso."
+
+# [4/6] Baixar e configurar o WordPress (só na primeira vez)
+echo "[4/6] 🌐 Verificando e instalando o WordPress..."
+# Esta condição evita que o WordPress seja reinstalado toda vez que uma nova instância sobe
+if [ ! -f /var/www/html/wp-config.php ]; then
+    echo "WordPress não encontrado. Iniciando nova instalação..."
+    cd /tmp
+    wget https://wordpress.org/latest.tar.gz
+    tar -xzf latest.tar.gz
+    # Copia os arquivos do WordPress para o diretório montado do EFS
+    cp -r wordpress/* /var/www/html/
+    
+    # Ajusta permissões
+    chown -R www-data:www-data /var/www/html/
+    
+    # Cria e configura o wp-config.php a partir do arquivo de exemplo
+    cp /var/www/html/wp-config-sample.php /var/www/html/wp-config.php
+    
+    echo "Configurando wp-config.php com os dados do RDS..."
+    sed -i "s/database_name_here/$DB_NAME/g" /var/www/html/wp-config.php
+    sed -i "s/username_here/$DB_USER/g" /var/www/html/wp-config.php
+    sed -i "s/password_here/$DB_PASSWORD/g" /var/www/html/wp-config.php
+    sed -i "s/localhost/$DB_HOST/g" /var/www/html/wp-config.php
+    
+    # Adiciona chaves de segurança únicas para a instalação
+    curl -s https://api.wordpress.org/secret-key/1.1/salt/ >> /var/www/html/wp-config.php
+    echo "✅ WordPress instalado e configurado."
+else
+    echo "✅ Instalação existente do WordPress encontrada no EFS. Pulando a instalação."
+fi
+
+# [5/6] Habilitar o Apache para iniciar com o sistema
+echo "[5/6] 🔥 Configurando e reiniciando o Apache..."
+systemctl enable apache2
+systemctl restart apache2
+echo "✅ Apache configurado e reiniciado."
+
+echo "[6/6] ✨ Script finalizado! A aplicação deve estar acessível."
+echo "========================================================"
+```
